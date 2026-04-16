@@ -1,0 +1,72 @@
+name: Deploy
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: Target environment
+        required: true
+        default: staging
+        type: choice
+        options:
+          - staging
+          - production
+
+jobs:
+  deploy:
+    name: Deploy to ${{ github.event.inputs.environment || 'staging' }}
+    runs-on: ubuntu-latest
+    environment: ${{ github.event.inputs.environment || 'staging' }}
+
+    permissions:
+      id-token: write
+      contents: read
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: us-east-1
+
+      - uses: aws-actions/setup-sam@v2
+
+      - name: Install dependencies
+        run: pip install -r requirements/base.txt
+
+      - name: Run tests before deploy
+        run: |
+          pip install -r requirements/test.txt
+          pytest tests/unit/ tests/integration/ -v --tb=short
+
+      - name: SAM build
+        run: sam build
+
+      - name: SAM deploy
+        run: |
+          sam deploy \
+            --no-confirm-changeset \
+            --no-fail-on-empty-changeset \
+            --stack-name banking-agent-${{ github.event.inputs.environment || 'staging' }} \
+            --parameter-overrides \
+              Environment=${{ github.event.inputs.environment || 'staging' }} \
+              LLMProvider=openai \
+              LLMModel=gpt-4o \
+              OpenAIApiKey=${{ secrets.OPENAI_API_KEY }} \
+            --capabilities CAPABILITY_IAM \
+            --region us-east-1
+
+      - name: Print API endpoint
+        run: |
+          aws cloudformation describe-stacks \
+            --stack-name banking-agent-${{ github.event.inputs.environment || 'staging' }} \
+            --query "Stacks[0].Outputs[?OutputKey=='ApiEndpoint'].OutputValue" \
+            --output text
